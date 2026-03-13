@@ -1,0 +1,38 @@
+services:
+  grepy:
+    image: ghcr.io/ashavolian/grepy:latest
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - grepy-data:/app/data
+    environment:
+      - DATABASE_URL=file:/app/data/grepy.db
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-}
+      - NEXTAUTH_URL=${NEXTAUTH_URL:-http://localhost:3000}
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
+      - PORT=3000
+    restart: unless-stopped
+
+  # Auto-HTTPS with Caddy
+  # Usage: GREPY_DOMAIN=grepy.example.com docker compose --profile caddy up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: [caddy]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${GREPY_DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - grepy
+    restart: unless-stopped
+
+volumes:
+  grepy-data:
+  caddy-data:
+  caddy-config:

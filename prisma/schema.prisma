@@ -1,0 +1,126 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String?
+  name         String?
+  image        String?
+  githubId     String?  @unique
+  role         String   @default("admin")
+  agents       Agent[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Repo {
+  id          String   @id @default(cuid())
+  name        String   // display name e.g. "my-app"
+  fullName    String   // e.g. "owner/repo"
+  owner       String   // GitHub owner
+  repoName    String   // GitHub repo name
+  localPath   String   // filesystem path to the clone
+  baseBranch  String   @default("main")
+  agents      Agent[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Agent {
+  id            String      @id @default(cuid())
+  name          String
+  engine        String      @default("anthropic")
+  branchName    String
+  worktreePath  String
+  status        String      @default("IDLE")
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repoId        String?
+  repo          Repo?       @relation(fields: [repoId], references: [id])
+  parentAgentId String?
+  parentAgent   Agent?      @relation("SubAgents", fields: [parentAgentId], references: [id])
+  subAgents     Agent[]     @relation("SubAgents")
+  subagentType  String?     // "task" | "explorer" | null (top-level agent)
+  autoName      Boolean     @default(false)
+  prNumber      Int?
+  prUrl         String?
+  prMerged      Boolean     @default(false)
+  deploymentUrl String?
+  mcpConfig     String?
+  enginePort    Int?
+  engineSessionId String?
+  messages      Message[]
+  reviewSession ReviewSession?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  lastUsedAt    DateTime    @default(now())
+}
+
+model Setting {
+  key       String   @id
+  value     String
+  encrypted Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+}
+
+model ReviewSession {
+  id              String          @id @default(cuid())
+  agentId         String          @unique
+  agent           Agent           @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  status          String          @default("idle") // idle | selecting-prompts | reviewing | done | error
+  promptsSelected String          @default("[]") // JSON array of slugs
+  reviewers       String          @default("[]") // JSON array of ReviewerProgress
+  completed       Int             @default(0)
+  total           Int             @default(0)
+  error           String?
+  findings        ReviewFinding[]
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+}
+
+model ReviewFinding {
+  id            String        @id @default(cuid())
+  sessionId     String
+  session       ReviewSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  promptSlug    String
+  promptTitle   String
+  title         String
+  description   String
+  severity      String        // critical | warning | suggestion
+  file          String
+  lineStart     Int?
+  lineEnd       Int?
+  status        String        @default("pending") // pending | approved | denied | fixing | fixed | error
+  fixError      String?
+  fixDiff       String?
+  createdAt     DateTime      @default(now())
+
+  @@index([sessionId])
+}
+
+model Message {
+  id              String   @id @default(cuid())
+  agentId         String
+  agent           Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  role            String   // "user" | "assistant" | "system" | "error"
+  content         String
+  commitSha       String?  // commit SHA produced during this turn (if any)
+  commitShaBefore String?  // HEAD before this message was processed
+  createdAt       DateTime @default(now())
+
+  @@index([agentId, createdAt])
+}

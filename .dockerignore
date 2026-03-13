@@ -1,0 +1,10 @@
+node_modules
+.next
+.git
+.gitignore
+*.md
+.env*
+.DS_Store
+prisma/*.db
+prisma/*.db-journal
+cli
