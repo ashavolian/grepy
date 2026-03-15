@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { X, Plus, ChevronDown, Search, Lock, Globe, Loader2, Check, Star, Brain } from "lucide-react";
+import { X, Plus, ChevronDown, Search, Lock, Globe, Loader2, Check, Star, Brain, Paperclip, ImageIcon } from "lucide-react";
 import { generateRandomBranchName } from "@/lib/branch-names";
 
 const LAST_REPO_KEY = "grepy:lastRepoId";
@@ -45,6 +45,13 @@ interface GitHubRepo {
   private: boolean;
 }
 
+interface AttachedImage {
+  id: string;
+  data: string;
+  mimeType: string;
+  name: string;
+}
+
 export function CreateAgentDialog({
   onClose,
   onCreate,
@@ -78,6 +85,10 @@ export function CreateAgentDialog({
   const [modelSearch, setModelSearch] = useState("");
   const modelSearchRef = useRef<HTMLInputElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Handle mounting for portal
   useEffect(() => {
@@ -216,6 +227,20 @@ export function CreateAgentDialog({
     );
   });
 
+  const processImageFile = useCallback((file: File) => {
+    if (!file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const result = e.target?.result as string;
+      const base64 = result.split(",")[1];
+      setAttachedImages((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), data: base64, mimeType: file.type, name: file.name },
+      ]);
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
   async function handleCreate() {
     if (!message.trim() || !repoId) return;
     setLoading(true);
@@ -241,6 +266,15 @@ export function CreateAgentDialog({
       }
 
       const { agent } = await res.json();
+
+      // Store any attached images in sessionStorage so ChatPanel can use them
+      if (attachedImages.length > 0) {
+        sessionStorage.setItem(
+          `grepy:pendingImages:${agent.id}`,
+          JSON.stringify(attachedImages.map(i => ({ data: i.data, media_type: i.mimeType })))
+        );
+      }
+
       onCreate();
 
       // Branch naming is handled by the agent page when it loads with autoName + initialMessage
@@ -552,20 +586,101 @@ export function CreateAgentDialog({
         )}
 
         <div>
-          <label className="block text-sm font-medium mb-1.5">Message</label>
-          <textarea
-            ref={textareaRef}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="What do you want to build?"
-            rows={3}
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring resize-none"
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="block text-sm font-medium">Message</label>
+            {/* Mobile-only paperclip button */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="sm:hidden flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+              title="Attach image"
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+              Attach
+            </button>
+          </div>
+
+          {/* Image preview strip */}
+          {attachedImages.length > 0 && (
+            <div className="flex flex-wrap gap-2 mb-2">
+              {attachedImages.map((img) => (
+                <div key={img.id} className="relative group">
+                  <img
+                    src={`data:${img.mimeType};base64,${img.data}`}
+                    alt={img.name}
+                    className="h-16 w-16 rounded-lg object-cover border border-zinc-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setAttachedImages((prev) => prev.filter((i) => i.id !== img.id))}
+                    className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-zinc-800 border border-zinc-600 text-zinc-300 hover:text-white hover:bg-zinc-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div
+            className={`relative rounded-lg border transition-colors ${isDragOver ? "border-primary/60 bg-primary/5" : "border-input"}`}
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes("Files")) {
                 e.preventDefault();
-                handleCreate();
+                setIsDragOver(true);
               }
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              Array.from(e.dataTransfer.files).forEach(processImageFile);
+            }}
+          >
+            <textarea
+              ref={textareaRef}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="What do you want to build?"
+              rows={3}
+              className="w-full rounded-lg bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring resize-none"
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleCreate();
+                }
+              }}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData.items);
+                items.forEach((item) => {
+                  if (item.kind === "file" && item.type.startsWith("image/")) {
+                    const file = item.getAsFile();
+                    if (file) processImageFile(file);
+                  }
+                });
+              }}
+            />
+            {isDragOver && (
+              <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-primary/10 border-2 border-primary/40 border-dashed pointer-events-none">
+                <div className="flex items-center gap-2 text-primary text-sm font-medium">
+                  <ImageIcon className="h-4 w-4" />
+                  Drop image
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Hidden file input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              Array.from(e.target.files || []).forEach(processImageFile);
+              e.target.value = "";
             }}
           />
         </div>

@@ -484,7 +484,7 @@ class AnthropicProcess extends EventEmitter implements EngineProcess {
     }
   }
 
-  async runAgentLoop(userMessage: string, model?: string, mode?: "plan" | "build"): Promise<void> {
+  async runAgentLoop(userMessage: string, model?: string, mode?: "plan" | "build", images?: Array<{ data: string; media_type: string }>): Promise<void> {
     if (!this.alive) return;
 
     // Ensure MCP servers are connected before first API call
@@ -537,9 +537,9 @@ class AnthropicProcess extends EventEmitter implements EngineProcess {
 
     try {
       if (this.providerType === "anthropic") {
-        await this._runAnthropicLoop(userMessage, rawModelId, effectiveSystem, mode);
+        await this._runAnthropicLoop(userMessage, rawModelId, effectiveSystem, mode, images);
       } else {
-        await this._runOpenAILoop(userMessage, rawModelId, effectiveSystem, mode);
+        await this._runOpenAILoop(userMessage, rawModelId, effectiveSystem, mode, images);
       }
       this.emit("done");
     } catch (err: any) {
@@ -567,14 +567,30 @@ class AnthropicProcess extends EventEmitter implements EngineProcess {
     userMessage: string,
     rawModelId: string,
     systemPrompt: string,
-    mode?: "plan" | "build"
+    mode?: "plan" | "build",
+    images?: Array<{ data: string; media_type: string }>
   ): Promise<void> {
     if (!this.anthropicClient) {
       throw new Error("Anthropic client not initialized");
     }
 
-    // Add user message to history
-    this.anthropicHistory.push({ role: "user", content: userMessage });
+    // Add user message to history (with optional image blocks)
+    if (images && images.length > 0) {
+      const contentBlocks: Anthropic.ContentBlockParam[] = images.map((img) => ({
+        type: "image" as const,
+        source: {
+          type: "base64" as const,
+          media_type: img.media_type as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+          data: img.data,
+        },
+      }));
+      if (userMessage) {
+        contentBlocks.push({ type: "text" as const, text: userMessage });
+      }
+      this.anthropicHistory.push({ role: "user", content: contentBlocks });
+    } else {
+      this.anthropicHistory.push({ role: "user", content: userMessage });
+    }
 
     const supportsThinking =
       rawModelId.includes("opus") ||
@@ -716,7 +732,8 @@ class AnthropicProcess extends EventEmitter implements EngineProcess {
     userMessage: string,
     rawModelId: string,
     systemPrompt: string,
-    mode?: "plan" | "build"
+    mode?: "plan" | "build",
+    images?: Array<{ data: string; media_type: string }>
   ): Promise<void> {
     if (!this.openaiClient) {
       throw new Error("OpenAI-compat client not initialized");
@@ -733,8 +750,19 @@ class AnthropicProcess extends EventEmitter implements EngineProcess {
       fetchOpenRouterPricing(rawModelId).catch(() => {});
     }
 
-    // Add user message to history
-    this.openaiHistory.push({ role: "user", content: userMessage });
+    // Add user message to history (with optional image blocks)
+    if (images && images.length > 0) {
+      const contentParts: Array<{ type: string; text?: string; image_url?: { url: string } }> = images.map((img) => ({
+        type: "image_url",
+        image_url: { url: `data:${img.media_type};base64,${img.data}` },
+      }));
+      if (userMessage) {
+        contentParts.push({ type: "text", text: userMessage });
+      }
+      this.openaiHistory.push({ role: "user", content: contentParts as any });
+    } else {
+      this.openaiHistory.push({ role: "user", content: userMessage });
+    }
 
     // Build system message (only once at conversation start or update)
     const messagesWithSystem: OpenAIMessage[] = [
@@ -1011,9 +1039,9 @@ export class AnthropicEngine implements CodingEngine {
     return proc;
   }
 
-  sendPrompt(proc: EngineProcess, message: string, model?: string, mode?: "plan" | "build"): void {
+  sendPrompt(proc: EngineProcess, message: string, model?: string, mode?: "plan" | "build", images?: Array<{ data: string; media_type: string }>): void {
     const ap = proc as AnthropicProcess;
-    ap.runAgentLoop(message, model, mode).catch((err) => {
+    ap.runAgentLoop(message, model, mode, images).catch((err) => {
       ap.emit("error", { message: err.message || "Agent loop failed" });
     });
   }

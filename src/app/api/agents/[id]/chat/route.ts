@@ -21,8 +21,8 @@ export async function POST(
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const { message, model, enabledMcps, mode } = await req.json();
-  if (!message) {
+  const { message, model, enabledMcps, mode, images } = await req.json();
+  if (!message && (!images || images.length === 0)) {
     return NextResponse.json({ error: "Message required" }, { status: 400 });
   }
 
@@ -43,7 +43,8 @@ export async function POST(
   // Inject the user message into the buffer so it's part of the
   // persistent conversation log (survives page refreshes and server restarts).
   // Store the commitShaBefore so we can revert if the user wants to undo.
-  const messageId = await addOutputLine(id, `> ${message}`, "user", { commitShaBefore });
+  const displayMessage = message || (images && images.length > 0 ? `[${images.length} image${images.length > 1 ? 's' : ''}]` : "");
+  const messageId = await addOutputLine(id, `> ${displayMessage}`, "user", { commitShaBefore });
 
   // Store the message ID on the buffer so the agent manager can update it with commitSha
   if (messageId) {
@@ -52,8 +53,9 @@ export async function POST(
   }
 
   try {
-    console.log(`[chat] sending prompt to agent ${id}: "${message.slice(0, 50)}..."${mcpList.length ? ` mcps=[${mcpList.join(",")}]` : ""}${mode ? ` mode=${mode}` : ""}`);
-    await sendPromptToAgent(id, message, model, mode, mcpList);
+    const logMsg = message || (images?.length ? `[${images.length} image(s)]` : "(empty)");
+    console.log(`[chat] sending prompt to agent ${id}: "${logMsg.slice(0, 50)}..."${mcpList.length ? ` mcps=[${mcpList.join(",")}]` : ""}${mode ? ` mode=${mode}` : ""}`);
+    await sendPromptToAgent(id, message, model, mode, mcpList, images);
     console.log(`[chat] prompt sent successfully`);
     return NextResponse.json({ success: true });
   } catch (err: any) {

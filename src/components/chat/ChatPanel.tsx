@@ -14,6 +14,8 @@ import {
   X,
   Undo2,
   AlertTriangle,
+  Paperclip,
+  ImageIcon,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -73,6 +75,13 @@ interface MessageMeta {
   content: string;
   commitSha: string | null;
   commitShaBefore: string | null;
+}
+
+interface AttachedImage {
+  id: string;
+  data: string; // base64 without data: prefix
+  mimeType: string;
+  name: string;
 }
 
 // ─── Helpers ───────────────────────────────────────────────────────
@@ -289,16 +298,30 @@ function UndoModal({
 
 function UserMessage({
   text,
+  images,
   meta,
   onUndo,
 }: {
   text: string;
+  images?: AttachedImage[];
   meta?: MessageMeta | null;
   onUndo?: (meta: MessageMeta) => void;
 }) {
   return (
     <div className="flex flex-col items-end gap-1 my-3">
       <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-green-500/10 border border-green-500/20 px-4 py-2.5 text-sm text-zinc-100">
+        {images && images.length > 0 && (
+          <div className="flex flex-wrap gap-2 mb-2">
+            {images.map((img) => (
+              <img
+                key={img.id}
+                src={`data:${img.mimeType};base64,${img.data}`}
+                alt={img.name}
+                className="max-h-48 max-w-full rounded-lg object-cover"
+              />
+            ))}
+          </div>
+        )}
         {text}
       </div>
       <div className="flex items-center gap-2">
@@ -541,12 +564,75 @@ export function ChatPanel({
   const [messageMetas, setMessageMetas] = useState<MessageMeta[]>([]);
   const [undoTarget, setUndoTarget] = useState<MessageMeta | null>(null);
   const [sseGeneration, setSseGeneration] = useState(0);
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
   const mcpInitializedRef = useRef(false);
   const wasGeneratingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+
+  const processImageFile = useCallback((file: File) => {
+    if (!file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const result = e.target?.result as string;
+      // result is like "data:image/png;base64,ABC123"
+      const base64 = result.split(",")[1];
+      setAttachedImages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          data: base64,
+          mimeType: file.type,
+          name: file.name,
+        },
+      ]);
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
+  // Global drag-and-drop for images
+  useEffect(() => {
+    function onDragOver(e: DragEvent) {
+      if (e.dataTransfer?.types.includes("Files")) {
+        e.preventDefault();
+        setIsDragOver(true);
+      }
+    }
+    function onDragLeave(e: DragEvent) {
+      // Only clear if leaving the window
+      if (!e.relatedTarget) setIsDragOver(false);
+    }
+    function onDrop(e: DragEvent) {
+      e.preventDefault();
+      setIsDragOver(false);
+      const files = Array.from(e.dataTransfer?.files || []);
+      files.forEach(processImageFile);
+    }
+    function onPaste(e: ClipboardEvent) {
+      const items = Array.from(e.clipboardData?.items || []);
+      items.forEach((item) => {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) processImageFile(file);
+        }
+      });
+    }
+
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("dragleave", onDragLeave);
+    document.addEventListener("drop", onDrop);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("dragleave", onDragLeave);
+      document.removeEventListener("drop", onDrop);
+      document.removeEventListener("paste", onPaste);
+    };
+  }, [processImageFile]);
 
   // Fetch message metadata (commit tracking) for undo support
   const fetchMessageMetas = useCallback(async () => {
@@ -891,6 +977,18 @@ export function ChatPanel({
     const msg = initialMessage.trim();
     if (!msg) return;
 
+    // Check for any pending images stored by CreateAgentDialog
+    let pendingImages: Array<{ data: string; media_type: string }> | undefined;
+    try {
+      const stored = sessionStorage.getItem(`grepy:pendingImages:${agentId}`);
+      if (stored) {
+        pendingImages = JSON.parse(stored);
+        sessionStorage.removeItem(`grepy:pendingImages:${agentId}`);
+      }
+    } catch {
+      // ignore
+    }
+
     setLines((prev) => [...prev, `> ${msg}`]);
     setIsGenerating(true);
     setResponseModel(selectedModel || null);
@@ -903,6 +1001,7 @@ export function ChatPanel({
         ...(selectedModel ? { model: selectedModel } : {}),
         ...(enabledMcps.length > 0 ? { enabledMcps } : {}),
         mode,
+        ...(pendingImages && pendingImages.length > 0 ? { images: pendingImages } : {}),
       }),
     })
       .then((res) => {
@@ -960,7 +1059,7 @@ export function ChatPanel({
       });
   }, [externalMessage, sseReady, agentId, selectedModel, enabledMcps, mode]);
 
-  const dispatchMessage = useCallback(async (msg: string) => {
+  const dispatchMessage = useCallback(async (msg: string, imgs?: AttachedImage[]) => {
     setIsGenerating(true);
     setResponseModel(selectedModel || null);
     setThinkingContent("");
@@ -979,6 +1078,7 @@ export function ChatPanel({
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(enabledMcps.length > 0 ? { enabledMcps } : {}),
           mode,
+          ...(imgs && imgs.length > 0 ? { images: imgs.map(i => ({ data: i.data, media_type: i.mimeType })) } : {}),
         }),
       });
 
@@ -994,18 +1094,20 @@ export function ChatPanel({
   }, [agentId, selectedModel, enabledMcps, mode]);
 
   const sendMessage = useCallback(async () => {
-    if (!input.trim()) return;
+    if (!input.trim() && attachedImages.length === 0) return;
 
     const msg = input.trim();
+    const imgs = [...attachedImages];
     setInput("");
+    setAttachedImages([]);
 
     if (isGenerating) {
       setMessageQueue((prev) => [...prev, { id: crypto.randomUUID(), text: msg }]);
       return;
     }
 
-    dispatchMessage(msg);
-  }, [input, isGenerating, dispatchMessage]);
+    dispatchMessage(msg, imgs);
+  }, [input, attachedImages, isGenerating, dispatchMessage]);
 
   // Drain queue when generation completes
   useEffect(() => {
@@ -1458,6 +1560,27 @@ export function ChatPanel({
       {/* ── Input Area ──────────────────────────────────── */}
       <div className="p-2.5 sm:p-4">
         <div className="max-w-3xl mx-auto flex flex-col gap-1.5">
+          {/* Image preview strip */}
+          {attachedImages.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-1">
+              {attachedImages.map((img) => (
+                <div key={img.id} className="relative group">
+                  <img
+                    src={`data:${img.mimeType};base64,${img.data}`}
+                    alt={img.name}
+                    className="h-16 w-16 rounded-lg object-cover border border-zinc-700"
+                  />
+                  <button
+                    onClick={() => setAttachedImages((prev) => prev.filter((i) => i.id !== img.id))}
+                    className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-zinc-800 border border-zinc-600 text-zinc-300 hover:text-white hover:bg-zinc-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-center gap-2.5">
             <div className="flex-1 flex items-center rounded-2xl bg-zinc-900/80 border border-zinc-700/40 px-4 py-2.5 sm:py-3 focus-within:border-primary/40 focus-within:bg-zinc-900 focus-within:shadow-[0_0_0_1px_rgba(34,197,94,0.1),0_0_20px_-4px_rgba(34,197,94,0.12)] transition-all duration-200">
               <input
@@ -1474,6 +1597,15 @@ export function ChatPanel({
                 placeholder="Type your message..."
                 className="flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-zinc-500 disabled:opacity-30"
               />
+              {/* Mobile-only paperclip button */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="sm:hidden mr-1.5 p-1.5 text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg hover:bg-zinc-800"
+                title="Attach image"
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
               <MCPPicker
                 agentId={agentId}
                 enabledMcps={enabledMcps}
@@ -1481,7 +1613,7 @@ export function ChatPanel({
               />
             </div>
 
-            {isGenerating && !input.trim() ? (
+            {isGenerating && !input.trim() && attachedImages.length === 0 ? (
               <button
                 onClick={stopGeneration}
                 className="flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 hover:text-red-300 hover:scale-105 active:scale-95 transition-all duration-150 shrink-0"
@@ -1489,7 +1621,7 @@ export function ChatPanel({
               >
                 <Square className="h-4 w-4 fill-current" />
               </button>
-            ) : isGenerating && input.trim() ? (
+            ) : isGenerating && (input.trim() || attachedImages.length > 0) ? (
               <button
                 onClick={sendMessage}
                 className="flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-2xl bg-blue-500/10 border border-blue-500/20 text-blue-400 hover:bg-blue-500/20 hover:text-blue-300 hover:scale-105 active:scale-95 transition-all duration-150 shrink-0"
@@ -1500,7 +1632,7 @@ export function ChatPanel({
             ) : (
               <button
                 onClick={sendMessage}
-                disabled={!input.trim()}
+                disabled={!input.trim() && attachedImages.length === 0}
                 className="flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-[0_0_16px_-2px_rgba(34,197,94,0.3)] hover:shadow-[0_0_24px_-2px_rgba(34,197,94,0.45)] hover:scale-105 active:scale-95 disabled:opacity-15 disabled:shadow-none disabled:hover:scale-100 transition-all duration-150 shrink-0"
                 title="Send message"
               >
@@ -1508,8 +1640,33 @@ export function ChatPanel({
               </button>
             )}
           </div>
+
+          {/* Hidden file input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              Array.from(e.target.files || []).forEach(processImageFile);
+              e.target.value = "";
+            }}
+          />
         </div>
       </div>
+
+      {/* Drag-over overlay */}
+      {isDragOver && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm pointer-events-none">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <div className="h-16 w-16 rounded-2xl bg-primary/20 border-2 border-primary/50 border-dashed flex items-center justify-center">
+              <ImageIcon className="h-8 w-8 text-primary" />
+            </div>
+            <p className="text-white font-medium">Drop image to attach</p>
+          </div>
+        </div>
+      )}
 
       {/* ── Undo Modal ─────────────────────────────────── */}
       {undoTarget && (

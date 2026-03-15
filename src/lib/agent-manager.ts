@@ -693,7 +693,8 @@ export async function sendPromptToAgent(
   message: string,
   model?: string,
   mode?: "plan" | "build",
-  enabledMcps?: string[]
+  enabledMcps?: string[],
+  images?: Array<{ data: string; media_type: string }>
 ): Promise<void> {
   // Lazily create process if not running
   const proc = getRunningProcess(agentId) ?? await ensureAgentProcess(agentId, enabledMcps);
@@ -712,7 +713,7 @@ export async function sendPromptToAgent(
   const engine = getEngine("anthropic");
 
   // Engines throw if the prompt cannot be delivered.
-  engine.sendPrompt(proc, message, model, mode);
+  engine.sendPrompt(proc, message, model, mode, images);
 
   // Track last interaction time for sort-by-last-used & concurrent limit
   await prisma.agent
