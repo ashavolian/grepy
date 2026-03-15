@@ -100,5 +100,5 @@ export interface CodingEngine {
   description: string;
   isAvailable(): Promise<boolean>;
   spawn(opts: SpawnOpts): Promise<EngineProcess>;
-  sendPrompt(proc: EngineProcess, message: string, model?: string, mode?: "plan" | "build"): void;
+  sendPrompt(proc: EngineProcess, message: string, model?: string, mode?: "plan" | "build", images?: Array<{ data: string; media_type: string }>): void;
 }

@@ -1,12 +1,41 @@
+src/components/agents/CreateAgentDialog.tsx
+
+```typescript
 "use client";
 
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { X, Plus, ChevronDown, Search, Lock, Globe, Loader2, Check, Star, Brain } from "lucide-react";
+import { X, Plus, ChevronDown, Search, Lock, Globe, Loader2, Check, Star, Brain, Paperclip, ImageIcon } from "lucide-react";
 import { generateRandomBranchName } from "@/lib/branch-names";
 
 const LAST_REPO_KEY = "grepy:lastRepoId";
+
+/**
+ * Module-level in-memory store for pending agent images.
+ * This intentionally avoids sessionStorage / localStorage to prevent
+ * potentially sensitive image data (screenshots, PII, private code, etc.)
+ * from being written to unencrypted browser storage where it would be
+ * visible in devtools and accessible to any XSS gadget that can read
+ * storage APIs.  In-memory state is scoped to the current JS heap and
+ * is destroyed when the tab closes or the module is unloaded.
+ */
+const _pendingImagesStore = new Map<
+  string,
+  Array<{ data: string; media_type: string }>
+>();
+
+/**
+ * Read and immediately remove the pending images for a given agent id.
+ * Designed to be called once by ChatPanel after navigation.
+ */
+export function consumePendingImages(
+  agentId: string
+): Array<{ data: string; media_type: string }> | null {
+  const images = _pendingImagesStore.get(agentId) ?? null;
+  _pendingImagesStore.delete(agentId);
+  return images;
+}
 
 function shortModelName(modelId: string) {
   // Handle compound IDs like "Anthropic::claude-sonnet-4-20250514"
@@ -45,6 +74,13 @@ interface GitHubRepo {
   private: boolean;
 }
 
+interface AttachedImage {
+  id: string;
+  data: string;
+  mimeType: string;
+  name: string;
+}
+
 export function CreateAgentDialog({
   onClose,
   onCreate,
@@ -78,6 +114,10 @@ export function CreateAgentDialog({
   const [modelSearch, setModelSearch] = useState("");
   const modelSearchRef = useRef<HTMLInputElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Handle mounting for portal
   useEffect(() => {
@@ -216,6 +256,20 @@ export function CreateAgentDialog({
     );
   });
 
+  const processImageFile = useCallback((file: File) => {
+    if (!file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const result = e.target?.result as string;
+      const base64 = result.split(",")[1];
+      setAttachedImages((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), data: base64, mimeType: file.type, name: file.name },
+      ]);
+    };
+    reader.readAsDataURL(file);
+  }, []);
+
   async function handleCreate() {
     if (!message.trim() || !repoId) return;
     setLoading(true);
@@ -241,6 +295,19 @@ export function CreateAgentDialog({
       }
 
       const { agent } = await res.json();
+
+      // Store pending images in the module-level in-memory store instead of
+      // sessionStorage.  sessionStorage is unencrypted, visible in devtools,
+      // and readable by any script on the page.  The in-memory store is
+      // consumed once by ChatPanel via consumePendingImages() and never
+      // written to any browser storage API.
+      if (attachedImages.length > 0) {
+        _pendingImagesStore.set(
+          agent.id,
+          attachedImages.map((i) => ({ data: i.data, media_type: i.mimeType }))
+        );
+      }
+
       onCreate();
 
       // Branch naming is handled by the agent page when it loads with autoName + initialMessage
@@ -472,113 +539,4 @@ export function CreateAgentDialog({
               <span className="flex items-center gap-1.5 truncate">
                 {selectedModel ? shortModelName(selectedModel) : "Select model"}
                 {selectedModel && isThinkingModel(selectedModel) && (
-                  <Brain className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.5} />
-                )}
-              </span>
-              <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
-            </button>
-
-            {modelDropdownOpen && (
-              <div className="absolute left-0 right-0 top-full mt-1 rounded-lg border border-border bg-popover shadow-xl z-50 overflow-hidden">
-                <div className="p-2 border-b border-border">
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                    <input
-                      ref={modelSearchRef}
-                      type="text"
-                      value={modelSearch}
-                      onChange={(e) => setModelSearch(e.target.value)}
-                      placeholder="Search models..."
-                      className="w-full rounded-md border border-input bg-background pl-8 pr-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") { setModelDropdownOpen(false); setModelSearch(""); }
-                        if (e.key === "Enter" && filteredModels.length > 0) {
-                          setSelectedModel(filteredModels[0]);
-                          setModelDropdownOpen(false);
-                          setModelSearch("");
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-                <div className="max-h-48 overflow-y-auto">
-                  {filteredModels.length === 0 && (
-                    <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-                      No models match &quot;{modelSearch}&quot;
-                    </div>
-                  )}
-                  {modelGroups.map((group) => (
-                    <div key={group.provider || "__none"}>
-                      {group.provider && (
-                        <div className="px-3 py-1 bg-muted/30 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                          {group.provider}
-                        </div>
-                      )}
-                      {group.models.map((m) => {
-                        const isSelected = m === selectedModel;
-                        const isDefault = m === defaultModel;
-                        const isThinking = isThinkingModel(m);
-                        return (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => { setSelectedModel(m); setModelDropdownOpen(false); setModelSearch(""); }}
-                            className={`w-full flex items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-accent ${
-                              isSelected ? "bg-primary/8 text-primary" : "text-foreground"
-                            }`}
-                          >
-                            <span className="w-4 shrink-0">
-                              {isSelected && <Check className="h-3.5 w-3.5 text-primary" />}
-                            </span>
-                            <span className="flex-1 truncate font-mono flex items-center gap-1.5">
-                              {shortModelName(m)}
-                              {isThinking && <Brain className="h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.5} />}
-                            </span>
-                            {isDefault && (
-                              <span className="shrink-0 flex items-center gap-0.5 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                <Star className="h-2.5 w-2.5" />
-                                default
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div>
-          <label className="block text-sm font-medium mb-1.5">Message</label>
-          <textarea
-            ref={textareaRef}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="What do you want to build?"
-            rows={3}
-            className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring resize-none"
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleCreate();
-              }
-            }}
-          />
-        </div>
-
-        <button
-          onClick={handleCreate}
-          disabled={loading || !message.trim() || !repoId}
-          className="w-full rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
-        >
-          {loading ? "Creating..." : "Create agent"}
-        </button>
-      </div>
-    </div>,
-    document.body
-  );
-}
+                  <Brain className="h-3.5 w-
