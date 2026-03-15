@@ -5,6 +5,10 @@ import { sendPromptToAgent } from "@/lib/agent-manager";
 import { resetBufferForNewTurn, addOutputLine, getBufferSync } from "@/lib/chat-buffer";
 import { getHeadSha } from "@/lib/worktree-manager";
 
+const MAX_IMAGES = 5;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5MB decoded
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -24,6 +28,33 @@ export async function POST(
   const { message, model, enabledMcps, mode, images } = await req.json();
   if (!message && (!images || images.length === 0)) {
     return NextResponse.json({ error: "Message required" }, { status: 400 });
+  }
+
+  if (images !== undefined && images !== null) {
+    if (!Array.isArray(images) || images.length > MAX_IMAGES) {
+      return NextResponse.json(
+        { error: `Too many images: maximum ${MAX_IMAGES} allowed` },
+        { status: 400 }
+      );
+    }
+    for (const img of images) {
+      if (typeof img.data !== "string") {
+        return NextResponse.json({ error: "Invalid image data" }, { status: 400 });
+      }
+      // base64 length * 3/4 ≈ decoded byte size
+      if (img.data.length * 0.75 > MAX_IMAGE_BYTES) {
+        return NextResponse.json(
+          { error: `Image too large: maximum ${MAX_IMAGE_BYTES / (1024 * 1024)}MB per image` },
+          { status: 400 }
+        );
+      }
+      if (!ALLOWED_IMAGE_TYPES.includes(img.media_type)) {
+        return NextResponse.json(
+          { error: `Unsupported image type: ${img.media_type}` },
+          { status: 400 }
+        );
+      }
+    }
   }
 
   // Capture HEAD before this turn so we can revert to it later

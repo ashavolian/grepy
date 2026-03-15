@@ -1,3 +1,6 @@
+src/components/agents/CreateAgentDialog.tsx
+
+```typescript
 "use client";
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
@@ -7,6 +10,32 @@ import { X, Plus, ChevronDown, Search, Lock, Globe, Loader2, Check, Star, Brain,
 import { generateRandomBranchName } from "@/lib/branch-names";
 
 const LAST_REPO_KEY = "grepy:lastRepoId";
+
+/**
+ * Module-level in-memory store for pending agent images.
+ * This intentionally avoids sessionStorage / localStorage to prevent
+ * potentially sensitive image data (screenshots, PII, private code, etc.)
+ * from being written to unencrypted browser storage where it would be
+ * visible in devtools and accessible to any XSS gadget that can read
+ * storage APIs.  In-memory state is scoped to the current JS heap and
+ * is destroyed when the tab closes or the module is unloaded.
+ */
+const _pendingImagesStore = new Map<
+  string,
+  Array<{ data: string; media_type: string }>
+>();
+
+/**
+ * Read and immediately remove the pending images for a given agent id.
+ * Designed to be called once by ChatPanel after navigation.
+ */
+export function consumePendingImages(
+  agentId: string
+): Array<{ data: string; media_type: string }> | null {
+  const images = _pendingImagesStore.get(agentId) ?? null;
+  _pendingImagesStore.delete(agentId);
+  return images;
+}
 
 function shortModelName(modelId: string) {
   // Handle compound IDs like "Anthropic::claude-sonnet-4-20250514"
@@ -267,11 +296,15 @@ export function CreateAgentDialog({
 
       const { agent } = await res.json();
 
-      // Store any attached images in sessionStorage so ChatPanel can use them
+      // Store pending images in the module-level in-memory store instead of
+      // sessionStorage.  sessionStorage is unencrypted, visible in devtools,
+      // and readable by any script on the page.  The in-memory store is
+      // consumed once by ChatPanel via consumePendingImages() and never
+      // written to any browser storage API.
       if (attachedImages.length > 0) {
-        sessionStorage.setItem(
-          `grepy:pendingImages:${agent.id}`,
-          JSON.stringify(attachedImages.map(i => ({ data: i.data, media_type: i.mimeType })))
+        _pendingImagesStore.set(
+          agent.id,
+          attachedImages.map((i) => ({ data: i.data, media_type: i.mimeType }))
         );
       }
 
@@ -506,194 +539,4 @@ export function CreateAgentDialog({
               <span className="flex items-center gap-1.5 truncate">
                 {selectedModel ? shortModelName(selectedModel) : "Select model"}
                 {selectedModel && isThinkingModel(selectedModel) && (
-                  <Brain className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.5} />
-                )}
-              </span>
-              <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
-            </button>
-
-            {modelDropdownOpen && (
-              <div className="absolute left-0 right-0 top-full mt-1 rounded-lg border border-border bg-popover shadow-xl z-50 overflow-hidden">
-                <div className="p-2 border-b border-border">
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                    <input
-                      ref={modelSearchRef}
-                      type="text"
-                      value={modelSearch}
-                      onChange={(e) => setModelSearch(e.target.value)}
-                      placeholder="Search models..."
-                      className="w-full rounded-md border border-input bg-background pl-8 pr-3 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") { setModelDropdownOpen(false); setModelSearch(""); }
-                        if (e.key === "Enter" && filteredModels.length > 0) {
-                          setSelectedModel(filteredModels[0]);
-                          setModelDropdownOpen(false);
-                          setModelSearch("");
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-                <div className="max-h-48 overflow-y-auto">
-                  {filteredModels.length === 0 && (
-                    <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-                      No models match &quot;{modelSearch}&quot;
-                    </div>
-                  )}
-                  {modelGroups.map((group) => (
-                    <div key={group.provider || "__none"}>
-                      {group.provider && (
-                        <div className="px-3 py-1 bg-muted/30 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                          {group.provider}
-                        </div>
-                      )}
-                      {group.models.map((m) => {
-                        const isSelected = m === selectedModel;
-                        const isDefault = m === defaultModel;
-                        const isThinking = isThinkingModel(m);
-                        return (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => { setSelectedModel(m); setModelDropdownOpen(false); setModelSearch(""); }}
-                            className={`w-full flex items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-accent ${
-                              isSelected ? "bg-primary/8 text-primary" : "text-foreground"
-                            }`}
-                          >
-                            <span className="w-4 shrink-0">
-                              {isSelected && <Check className="h-3.5 w-3.5 text-primary" />}
-                            </span>
-                            <span className="flex-1 truncate font-mono flex items-center gap-1.5">
-                              {shortModelName(m)}
-                              {isThinking && <Brain className="h-3 w-3 shrink-0 text-zinc-400" strokeWidth={1.5} />}
-                            </span>
-                            {isDefault && (
-                              <span className="shrink-0 flex items-center gap-0.5 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                <Star className="h-2.5 w-2.5" />
-                                default
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label className="block text-sm font-medium">Message</label>
-            {/* Mobile-only paperclip button */}
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="sm:hidden flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
-              title="Attach image"
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-              Attach
-            </button>
-          </div>
-
-          {/* Image preview strip */}
-          {attachedImages.length > 0 && (
-            <div className="flex flex-wrap gap-2 mb-2">
-              {attachedImages.map((img) => (
-                <div key={img.id} className="relative group">
-                  <img
-                    src={`data:${img.mimeType};base64,${img.data}`}
-                    alt={img.name}
-                    className="h-16 w-16 rounded-lg object-cover border border-zinc-700"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setAttachedImages((prev) => prev.filter((i) => i.id !== img.id))}
-                    className="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-zinc-800 border border-zinc-600 text-zinc-300 hover:text-white hover:bg-zinc-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div
-            className={`relative rounded-lg border transition-colors ${isDragOver ? "border-primary/60 bg-primary/5" : "border-input"}`}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes("Files")) {
-                e.preventDefault();
-                setIsDragOver(true);
-              }
-            }}
-            onDragLeave={() => setIsDragOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setIsDragOver(false);
-              Array.from(e.dataTransfer.files).forEach(processImageFile);
-            }}
-          >
-            <textarea
-              ref={textareaRef}
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              placeholder="What do you want to build?"
-              rows={3}
-              className="w-full rounded-lg bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring resize-none"
-              autoFocus
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleCreate();
-                }
-              }}
-              onPaste={(e) => {
-                const items = Array.from(e.clipboardData.items);
-                items.forEach((item) => {
-                  if (item.kind === "file" && item.type.startsWith("image/")) {
-                    const file = item.getAsFile();
-                    if (file) processImageFile(file);
-                  }
-                });
-              }}
-            />
-            {isDragOver && (
-              <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-primary/10 border-2 border-primary/40 border-dashed pointer-events-none">
-                <div className="flex items-center gap-2 text-primary text-sm font-medium">
-                  <ImageIcon className="h-4 w-4" />
-                  Drop image
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Hidden file input */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              Array.from(e.target.files || []).forEach(processImageFile);
-              e.target.value = "";
-            }}
-          />
-        </div>
-
-        <button
-          onClick={handleCreate}
-          disabled={loading || !message.trim() || !repoId}
-          className="w-full rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors"
-        >
-          {loading ? "Creating..." : "Create agent"}
-        </button>
-      </div>
-    </div>,
-    document.body
-  );
-}
+                  <Brain className="h-3.5 w-
